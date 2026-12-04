@@ -1,0 +1,307 @@
+{
+  "version": "1.0.0",
+  "workspaceName": "acme-commerce-demo",
+  "components": [
+    {
+      "id": "checkout-ui",
+      "title": "Checkout UI",
+      "kind": "UI",
+      "summary": "Interactive cart calculator and order submission client.",
+      "position": {
+        "x": 70,
+        "y": 130
+      },
+      "files": [
+        "src/checkout-ui/cart.js"
+      ],
+      "intent": "Compute cart totals deterministically in minor currency units and dispatch an order submission payload to Orders Ledger with zero client-side rounding loss.",
+      "invariants": [
+        {
+          "id": "inv-cart-1",
+          "text": "Line item subtotals are accumulated in integer cents before submission.",
+          "status": "verified"
+        },
+        {
+          "id": "inv-cart-2",
+          "text": "submitOrder payload emits integer amountCents matching Orders Ledger contract.",
+          "status": "violated"
+        }
+      ],
+      "status": "drift"
+    },
+    {
+      "id": "orders-ledger",
+      "title": "Orders Ledger",
+      "kind": "Service",
+      "summary": "Canonical double-entry order validation and ledger posting service.",
+      "position": {
+        "x": 450,
+        "y": 110
+      },
+      "files": [
+        "src/orders-ledger/ledger.js",
+        "tests/contracts.test.js"
+      ],
+      "intent": "Validate all inbound order payloads strictly against integer minor-unit monetary invariants and persist immutable POSTED entries into Ledger Store.",
+      "invariants": [
+        {
+          "id": "inv-ledger-1",
+          "text": "Reject any payload containing floating-point currency amounts.",
+          "status": "verified"
+        },
+        {
+          "id": "inv-ledger-2",
+          "text": "Every accepted order records an integer amountCents > 0.",
+          "status": "verified"
+        }
+      ],
+      "status": "drift"
+    },
+    {
+      "id": "ledger-store",
+      "title": "Ledger Store",
+      "kind": "Data",
+      "summary": "Immutable append-only order repository with idempotency keys.",
+      "position": {
+        "x": 840,
+        "y": 40
+      },
+      "files": [
+        "src/ledger-store/repository.js"
+      ],
+      "intent": "Guarantee append-only immutability and idempotent writes keyed by orderId so duplicate retries never double-charge a customer.",
+      "invariants": [
+        {
+          "id": "inv-store-1",
+          "text": "Duplicate orderId appends return the original frozen entry.",
+          "status": "verified"
+        },
+        {
+          "id": "inv-store-2",
+          "text": "Stored entries are deeply frozen and cannot be mutated in place.",
+          "status": "verified"
+        }
+      ],
+      "status": "healthy"
+    },
+    {
+      "id": "payments-worker",
+      "title": "Payments Worker",
+      "kind": "Worker",
+      "summary": "Async settlement batch reconciler verifying ledger parity.",
+      "position": {
+        "x": 840,
+        "y": 290
+      },
+      "files": [
+        "src/payments-worker/reconcile.js"
+      ],
+      "intent": "Reconcile posted ledger entries against PSP settlement batches using exact integer arithmetic and flag any cent-level imbalance.",
+      "invariants": [
+        {
+          "id": "inv-worker-1",
+          "text": "Reconciliation sum(settledCents) must equal Ledger Store totalPostedCents.",
+          "status": "verified"
+        }
+      ],
+      "status": "healthy"
+    }
+  ],
+  "contracts": [
+    {
+      "id": "edge-submit-order",
+      "source": "checkout-ui",
+      "target": "orders-ledger",
+      "name": "submitOrder",
+      "protocol": "REST · POST /orders",
+      "status": "drift",
+      "schema": "{ orderId: string, customerId: string, currency: 'USD', amountCents: integer }",
+      "driftDetail": "Checkout UI emits float `totalAmount` (19.99), but Orders Ledger requires integer `amountCents` (1999)."
+    },
+    {
+      "id": "edge-append-entry",
+      "source": "orders-ledger",
+      "target": "ledger-store",
+      "name": "appendEntry",
+      "protocol": "Repository · Sync",
+      "status": "verified",
+      "schema": "{ orderId: string, amountCents: integer, status: 'POSTED' }"
+    },
+    {
+      "id": "edge-reconcile-batch",
+      "source": "orders-ledger",
+      "target": "payments-worker",
+      "name": "reconcileBatch",
+      "protocol": "Queue · Async",
+      "status": "verified",
+      "schema": "{ orderId: string, amountCents: integer }[]"
+    }
+  ],
+  "stickies": [
+    {
+      "id": "sticky-1",
+      "text": "Q4 Audit Note: All money fields across UI → Ledger → Worker must stay in integer cents to avoid IEEE-754 drift.",
+      "position": {
+        "x": 80,
+        "y": 385
+      },
+      "tone": "butter"
+    },
+    {
+      "id": "sticky-2",
+      "text": "Approve the pending Decision Gate in Mission Control → to auto-patch cart.js and re-verify tests!",
+      "position": {
+        "x": 455,
+        "y": 385
+      },
+      "tone": "sage"
+    }
+  ],
+  "agents": [
+    {
+      "id": "agent-sentinel",
+      "name": "Contract Sentinel",
+      "role": "Cross-Service Schema Guard",
+      "status": "waiting_gate",
+      "targetNodeId": "checkout-ui",
+      "accent": "#D1492B",
+      "blastRadius": [
+        "checkout-ui",
+        "orders-ledger",
+        "src/checkout-ui/cart.js"
+      ],
+      "steps": [
+        {
+          "id": "s1",
+          "label": "Scan submitOrder producer & consumer AST",
+          "status": "done"
+        },
+        {
+          "id": "s2",
+          "label": "Detect float totalAmount vs integer amountCents drift",
+          "status": "done"
+        },
+        {
+          "id": "s3",
+          "label": "Await human Decision Gate approval",
+          "status": "active"
+        },
+        {
+          "id": "s4",
+          "label": "Rewrite cart.js & run node --test suite",
+          "status": "pending"
+        }
+      ],
+      "logs": [
+        "[18:10:04] Indexed 4 components and 3 typed contracts from .lattice/graph.json",
+        "[18:10:06] Found schema violation on edge submitOrder (checkout-ui → orders-ledger)",
+        "[18:10:07] Repro confirmed in tests/contracts.test.js: ContractDriftError (expected integer amountCents)",
+        "[18:10:08] Raised Decision Gate #1 with minimal 4-line patch proposal"
+      ]
+    },
+    {
+      "id": "agent-verifier",
+      "name": "Ledger Verifier",
+      "role": "Invariant & Test Runner",
+      "status": "active",
+      "targetNodeId": "orders-ledger",
+      "accent": "#2F6F56",
+      "blastRadius": [
+        "orders-ledger",
+        "ledger-store",
+        "tests/contracts.test.js"
+      ],
+      "steps": [
+        {
+          "id": "v1",
+          "label": "Verify append-only idempotency invariant",
+          "status": "done"
+        },
+        {
+          "id": "v2",
+          "label": "Verify integer cents guard in validateOrderPayload",
+          "status": "done"
+        },
+        {
+          "id": "v3",
+          "label": "Watch workspace for contract patch",
+          "status": "active"
+        }
+      ],
+      "logs": [
+        "[18:10:02] Verified Ledger Store idempotency invariant (1/1 passed)",
+        "[18:10:03] Verified Orders Ledger strict integer guard (1/1 passed)",
+        "[18:10:09] Standing by on chokidar stream for checkout-ui patch"
+      ]
+    },
+    {
+      "id": "agent-architect",
+      "name": "Settlement Planner",
+      "role": "Worker Reconciliation Agent",
+      "status": "paused",
+      "targetNodeId": "payments-worker",
+      "accent": "#2E5E8C",
+      "blastRadius": [
+        "payments-worker",
+        "src/payments-worker/reconcile.js"
+      ],
+      "steps": [
+        {
+          "id": "p1",
+          "label": "Audit reconcilePendingOrders integer parity",
+          "status": "done"
+        },
+        {
+          "id": "p2",
+          "label": "Draft multi-currency settlement extension",
+          "status": "pending"
+        }
+      ],
+      "logs": [
+        "[18:09:41] Confirmed zero rounding drift across sample settlement batches",
+        "[18:09:48] Paused by workspace policy until submitOrder drift is resolved"
+      ]
+    }
+  ],
+  "decisionGates": [
+    {
+      "id": "gate-money-drift",
+      "title": "Cross-Service Money Representation Drift",
+      "severity": "high",
+      "status": "pending",
+      "contractId": "edge-submit-order",
+      "sourceNodeId": "checkout-ui",
+      "targetNodeId": "orders-ledger",
+      "summary": "Checkout UI was refactored to emit floating-point `totalAmount` (e.g. `19.99`), violating Orders Ledger's strict integer `amountCents` (e.g. `1999`) invariant.",
+      "conflictLeft": {
+        "component": "Checkout UI",
+        "file": "src/checkout-ui/cart.js",
+        "snippet": "totalAmount: Number((totalCents / 100).toFixed(2)) // float 19.99"
+      },
+      "conflictRight": {
+        "component": "Orders Ledger",
+        "file": "src/orders-ledger/ledger.js",
+        "snippet": "Number.isInteger(payload.amountCents) // int 1999"
+      },
+      "recommendedOptionId": "opt-canonical-cents",
+      "options": [
+        {
+          "id": "opt-canonical-cents",
+          "label": "Standardize on integer `amountCents` in Checkout UI (Recommended)",
+          "description": "Rewrite `buildOrderPayload` in `src/checkout-ui/cart.js` to emit `amountCents: totalCents` directly, eliminating IEEE-754 float conversion at the source.",
+          "impactedFiles": [
+            "src/checkout-ui/cart.js"
+          ]
+        },
+        {
+          "id": "opt-boundary-adapter",
+          "label": "Add float-to-cents normalization adapter in Orders Ledger",
+          "description": "Accept legacy float `totalAmount` in `src/orders-ledger/ledger.js` and coerce `Math.round(totalAmount * 100)` into `amountCents` while keeping `cart.js` intact.",
+          "impactedFiles": [
+            "src/orders-ledger/ledger.js"
+          ]
+        }
+      ]
+    }
+  ]
+}
