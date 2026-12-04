@@ -6,7 +6,7 @@ export type ThemeMode = 'light' | 'dark';
 
 export type WorkspaceMode = 'daemon' | 'virtual';
 
-export type SidebarTab = 'agents' | 'inspector' | 'gates';
+export type SidebarTab = 'chat' | 'agents' | 'inspector' | 'gates';
 
 export type CanvasTool = 'select' | 'draw' | 'arrow' | 'eraser';
 
@@ -213,3 +213,45 @@ export type SelectionTarget =
   | { type: 'contract'; id: string }
   | { type: 'sticky'; id: string }
   | null;
+
+export interface DraftSpecProposal {
+  id: string;
+  mode: 'new_component' | 'refine_component';
+  targetComponentId?: string;
+  title: string;
+  kind: ComponentKind;
+  summary: string;
+  intent: string;
+  invariants: string[];
+  contract?: {
+    sourceId: string;
+    targetId?: string;
+    name: string;
+    protocol: string;
+    schema: string;
+  };
+  status: 'draft' | 'applied';
+}
+
+export interface ChatAction {
+  label: string;
+  type:
+    | 'focus_node'
+    | 'open_altitude'
+    | 'approve_gate'
+    | 'spawn_slice'
+    | 'verify_repo'
+    | 'sync_agent'
+    | 'open_gates';
+  payload?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  timestamp: string;
+  contextLabel?: string;
+  actions?: ChatAction[];
+  draftSpec?: DraftSpecProposal;
+}

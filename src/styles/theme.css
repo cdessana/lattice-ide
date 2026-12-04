@@ -2336,3 +2336,260 @@ button {
   border-color: var(--accent);
   background: var(--accent-soft);
 }
+
+/* ==========================================================================
+   Spec-Driven Prompt Space & Draft Spec Cards
+   ========================================================================== */
+
+.mission-tabs.four-tabs {
+  grid-template-columns: repeat(4, 1fr);
+  padding: 8px 10px;
+}
+
+.mission-tabs.four-tabs .mission-tab {
+  padding: 6px 5px;
+  font-size: 11.5px;
+  gap: 4px;
+}
+
+.chat-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-stream {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chat-bubble {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.chat-bubble.user {
+  background: var(--accent-soft);
+  border-color: rgba(196, 83, 42, 0.28);
+  align-self: flex-end;
+  max-width: 94%;
+}
+
+.chat-bubble.assistant {
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-card);
+}
+
+.chat-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.chat-meta strong {
+  color: var(--ink-primary);
+  font-size: 11px;
+}
+
+.chat-ctx-pill {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-surface-3);
+  color: var(--ink-secondary);
+}
+
+.chat-inline-code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-surface-3);
+  color: var(--ink-primary);
+}
+
+.draft-spec-card {
+  margin-top: 2px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--accent);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.draft-spec-card.applied {
+  border-color: var(--status-ok);
+}
+
+.draft-spec-intent {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--ink-primary);
+}
+
+.draft-spec-list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.chat-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.chat-action-chip {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface-2);
+  color: var(--ink-primary);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  transition: all 120ms ease;
+}
+
+.chat-action-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.chat-quick-bar {
+  display: flex;
+  gap: 5px;
+  padding: 7px 12px 4px;
+  overflow-x: auto;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.quick-prompt-chip {
+  flex-shrink: 0;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-2);
+  color: var(--ink-secondary);
+  border-radius: 999px;
+  padding: 4px 9px;
+  font-size: 11px;
+  font-weight: 500;
+  transition: all 120ms ease;
+}
+
+.quick-prompt-chip:hover {
+  border-color: var(--accent);
+  color: var(--ink-primary);
+  background: var(--accent-soft);
+}
+
+.chat-composer {
+  padding: 8px 12px 12px;
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.chat-composer-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prompt-mode-toggle {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-subtle);
+}
+
+.prompt-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 5px;
+}
+
+.prompt-mode-btn.active {
+  background: var(--bg-surface);
+  color: var(--accent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.chat-input-wrap {
+  display: flex;
+  align-items: flex-end;
+  gap: 7px;
+  padding: 7px 8px 7px 10px;
+  border-radius: 11px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-code);
+  transition: border-color 140ms ease;
+}
+
+.chat-input-wrap:focus-within {
+  border-color: var(--accent);
+}
+
+.chat-textarea {
+  flex: 1;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink-primary);
+}
+
+/* Altitude 2 Inline Spec-Driven Prompt Bar */
+.spec-prompt-bar {
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(196, 83, 42, 0.3);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.spec-prompt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}

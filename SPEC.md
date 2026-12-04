@@ -119,10 +119,19 @@ Making system behavior tangible directly on the spatial board.
    - `UI` component cards expose a `Live Preview` toggle rendering a lightweight interactive widget wired directly to the component's real exported builder/handler (e.g., a compact cart widget on `Checkout UI`).
    - Triggering an action inside the preview card executes the real pipeline (`Checkout UI → Orders Ledger → Ledger Store → Payments Worker`) and animates the live packet trace across the canvas in real time.
 
-### 4.4 Agent Mission Control & Decision Gates
+### 4.4 Spec-Driven Prompt Space, Agent Mission Control & Decision Gates
 
-Supervising concurrent agents by intent and exception instead of scrolling raw chat transcripts.
+Supervising concurrent agents by intent and exception—anchored by a **Spec-Driven Development (SDD)** prompt loop so developers refine *specifications* with AI before agents touch code.
 
+- **Spec-Driven Loop (`Prompt → Draft Spec → Human Approval → Materialize & Code`):**
+  - Instead of prompting an AI to blindly spray code across files, developers write natural-language prompts in **Spec Mode** (inside Mission Control's **Prompt/Chat** tab or inline at the top of **Altitude 2**).
+  - The AI generates a structured, reviewable **Draft Specification** containing:
+    - Component role & target boundary (`UI` | `Service` | `Data` | `Worker`),
+    - Natural-language **Intent**,
+    - Verifiable **System Invariants**,
+    - Proposed **Typed Contract** schema and upstream/downstream edges.
+  - Only when the developer edits/approves the spec does Lattice materialize the component/contracts onto Altitude 1, persist the spec to `.lattice/graph.json`, and dispatch agents to synthesize code & tests in Altitude 3.
+- **Prompt / Chat Tab (Dual Mode: `Spec Mode` & `Direct`):** Automatically attaches the active spatial selection (`@Checkout UI`, `@submitOrder`, or `Whole Workspace`) as context—no manual file path pasting. Supports both Spec-Driven drafting and direct workspace actions (spawning slices, diagnosing drift, running tests, or triggering Decision Gates) via inline action chips.
 - **Agents Tab:** Shows each active/paused/blocked agent with intent-level step checklists, declared **Blast Radius** (explicit list of allowed components & files), live timestamped logs, Pause/Resume/Cancel controls, and `Focus on Canvas`.
 - **Verify-and-Repair Loop (max 3 iterations):**
   1. Agent receives scoped context (target component's intent, invariants, source files, adjacent executable contract schemas, and latest test failures).

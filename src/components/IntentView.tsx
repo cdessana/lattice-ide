@@ -6,6 +6,7 @@ import {
   Plus,
   Sparkles,
   Trash2,
+  Wand2,
 } from 'lucide-react';
 import { useState } from 'react';
 import type {
@@ -21,6 +22,7 @@ interface IntentViewProps {
   onSelectComponent: (id: string) => void;
   onSelectContract: (id: string) => void;
   onUpdateComponent: (id: string, patch: Partial<ComponentNodeData>) => void;
+  onPromptDraftSpec: (prompt: string, componentId: string) => void;
   onSyncAgent: (componentId: string) => void;
   onOpenCodeFile: (filePath: string) => void;
 }
@@ -31,10 +33,12 @@ export function IntentView({
   onSelectComponent,
   onSelectContract,
   onUpdateComponent,
+  onPromptDraftSpec,
   onSyncAgent,
   onOpenCodeFile,
 }: IntentViewProps) {
   const [newInvariantText, setNewInvariantText] = useState('');
+  const [specPrompt, setSpecPrompt] = useState('');
 
   const component =
     graph.components.find((c) => c.id === activeComponentId) ?? graph.components[0];
@@ -43,19 +47,22 @@ export function IntentView({
     return null;
   }
 
-  const relatedContracts: Array<{ direction: 'out' | 'in'; contract: ContractEdgeData; peerName: string }> =
-    graph.contracts
-      .filter((c) => c.source === component.id || c.target === component.id)
-      .map((contract) => {
-        const direction = contract.source === component.id ? 'out' : 'in';
-        const peerId = direction === 'out' ? contract.target : contract.source;
-        const peer = graph.components.find((c) => c.id === peerId);
-        return {
-          direction,
-          contract,
-          peerName: peer?.title ?? peerId,
-        };
-      });
+  const relatedContracts: Array<{
+    direction: 'out' | 'in';
+    contract: ContractEdgeData;
+    peerName: string;
+  }> = graph.contracts
+    .filter((c) => c.source === component.id || c.target === component.id)
+    .map((contract) => {
+      const direction = contract.source === component.id ? 'out' : 'in';
+      const peerId = direction === 'out' ? contract.target : contract.source;
+      const peer = graph.components.find((c) => c.id === peerId);
+      return {
+        direction,
+        contract,
+        peerName: peer?.title ?? peerId,
+      };
+    });
 
   const handleInvariantTextChange = (invId: string, text: string) => {
     const next = component.invariants.map((inv) =>
@@ -93,6 +100,14 @@ export function IntentView({
     ];
     onUpdateComponent(component.id, { invariants: next });
     setNewInvariantText('');
+  };
+
+  const handleDraftSpecSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = specPrompt.trim();
+    if (!trimmed) return;
+    onPromptDraftSpec(trimmed, component.id);
+    setSpecPrompt('');
   };
 
   return (
@@ -176,6 +191,36 @@ export function IntentView({
               </button>
             </div>
           </div>
+
+          <form className="spec-prompt-bar" onSubmit={handleDraftSpecSubmit}>
+            <div className="spec-prompt-head">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
+                <Wand2 size={13} color="var(--accent)" />
+                <span>Spec-Driven Prompt</span>
+              </span>
+              <span className="mc-subtitle">
+                Prompt AI to generate or refine intent &amp; invariants before touching code
+              </span>
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                id="altitude2-spec-prompt"
+                type="text"
+                className="field-input"
+                value={specPrompt}
+                onChange={(e) => setSpecPrompt(e.target.value)}
+                placeholder={`e.g. "Add multi-currency ISO validation and idempotency keys to ${component.title}"…`}
+              />
+              <button
+                type="submit"
+                className="icon-btn primary"
+                disabled={!specPrompt.trim()}
+              >
+                <Sparkles size={13} />
+                <span>Generate Spec</span>
+              </button>
+            </div>
+          </form>
 
           <div className="intent-card">
             <div className="section-heading">

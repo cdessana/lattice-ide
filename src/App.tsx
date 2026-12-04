@@ -8,15 +8,19 @@ import { SliceBoardView } from './components/SliceBoardView';
 import { SpatialCanvas } from './components/SpatialCanvas';
 import { TopBar } from './components/TopBar';
 import { createSeedGraph, SEED_FILES } from './data/seedWorkspace';
+import { interpretSpatialPrompt } from './services/chatAssistant';
 import { buildEphemeralSlice } from './services/sliceEngine';
 import { runLiveCheckoutTrace } from './services/virtualTestRunner';
 import { WorkspaceClient } from './services/workspaceClient';
 import type {
   Altitude,
+  ChatAction,
+  ChatMessage,
   ComponentKind,
   ComponentNodeData,
   ContractEdgeData,
   ContractTraceEvent,
+  DraftSpecProposal,
   EphemeralSlice,
   LatticeGraph,
   SelectionTarget,
@@ -43,6 +47,22 @@ function nowStamp(): string {
   return new Date().toTimeString().slice(0, 8);
 }
 
+function createInitialMessages(): ChatMessage[] {
+  return [
+    {
+      id: 'welcome-msg',
+      role: 'assistant',
+      timestamp: nowStamp(),
+      contextLabel: 'Whole Workspace',
+      text: 'Welcome to **Lattice IDE**. Use **Spec Mode** below to write a prompt and draft reviewable specifications (intent, invariants & contracts) before any code changes—or switch to **Direct** mode to diagnose the active `submitOrder` contract drift, run tests, or spawn a focused repo slice.',
+      actions: [
+        { label: 'Review Pending Gate', type: 'open_gates' },
+        { label: 'Spawn Money Flow Slice', type: 'spawn_slice', payload: 'How does checkout money flow from UI to payment settlement?' },
+      ],
+    },
+  ];
+}
+
 export default function App() {
   const clientRef = useRef<WorkspaceClient | null>(null);
   const saveGraphTimer = useRef<number | null>(null);
@@ -59,7 +79,7 @@ export default function App() {
   const [tracePulseNonce, setTracePulseNonce] = useState<number>(0);
 
   const [altitude, setAltitude] = useState<Altitude>(1);
-  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('gates');
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('chat');
   const [selection, setSelection] = useState<SelectionTarget>({
     type: 'component',
     id: 'checkout-ui',
@@ -78,6 +98,7 @@ export default function App() {
   const [askModalOpen, setAskModalOpen] = useState(false);
   const [slices, setSlices] = useState<EphemeralSlice[]>([]);
   const [activeSliceId, setActiveSliceId] = useState<string | null>(null);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>(() => createInitialMessages());
 
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
@@ -183,9 +204,6 @@ export default function App() {
     setSelection(target);
     if (target?.type === 'component') {
       setActiveComponentId(target.id);
-      setSidebarTab('inspector');
-    } else if (target?.type === 'contract') {
-      setSidebarTab('inspector');
     }
   }, []);
 
@@ -285,36 +303,84 @@ export default function App() {
   );
 
   const handleAddComponent = useCallback(
-    (title: string, kind: ComponentKind) => {
+    (
+      title: string,
+      kind: ComponentKind,
+      options?: {
+        summary?: string;
+        intent?: string;
+        invariants?: string[];
+        connectFrom?: string;
+        connectTo?: string;
+        contractName?: string;
+        contractProtocol?: string;
+        contractSchema?: string;
+      }
+    ) => {
       const slug = slugify(title);
       const id = `${slug}-${Date.now().toString(36).slice(-3)}`;
       const filePath = `src/${slug}/index.js`;
-      const xOffset = 140 + (graph.components.length % 3) * 280;
-      const yOffset = 180 + Math.floor(graph.components.length / 3) * 190;
+      const xOffset =
+        kind === 'UI' ? 80 : kind === 'Service' ? 430 : 810;
+      const yOffset = 250 + (graph.components.length % 3) * 145;
+
+      const invList = (options?.invariants?.length
+        ? options.invariants
+        : [`${title} validates all incoming contract payloads before side effects.`]
+      ).map((text, idx) => ({
+        id: `inv-${Date.now().toString(36)}-${idx}`,
+        text,
+        status: 'draft' as const,
+      }));
+
+      const intentText =
+        options?.intent ??
+        `Implement ${title} (${kind}) responsibilities while adhering to typed workspace contracts.`;
 
       const newComponent: ComponentNodeData = {
         id,
         title,
         kind,
-        summary: `Newly sketched ${kind} component.`,
+        summary: options?.summary ?? `Newly sketched ${kind} component.`,
         position: { x: xOffset, y: yOffset },
         files: [filePath],
-        intent: `Implement ${title} (${kind}) responsibilities while adhering to typed workspace contracts.`,
-        invariants: [
-          {
-            id: `inv-${Date.now().toString(36)}`,
-            text: `${title} validates all incoming contract payloads before side effects.`,
-            status: 'draft',
-          },
-        ],
+        intent: intentText,
+        invariants: invList,
         status: 'healthy',
       };
 
-      const scaffoldCode = `/**\n * ${title} — Sketched via Lattice IDE\n * Component: ${id} (${kind})\n */\n\nexport function handle${title.replace(/[^a-zA-Z0-9]/g, '') || 'Action'}(payload) {\n  return { ok: true, component: '${id}', payload };\n}\n`;
+      const fnName = `handle${title.replace(/[^a-zA-Z0-9]/g, '') || 'Action'}`;
+      const invariantComments = invList.map((i) => ` * - ${i.text}`).join('\n');
+      const scaffoldCode = `// @lattice-intent: ${intentText}\n/**\n * ${title} — Generated from Lattice Specification\n * Component: ${id} (${kind})\n * Invariants:\n${invariantComments}\n */\n\nexport function ${fnName}(payload) {\n  if (!payload || typeof payload !== 'object') {\n    throw new Error('${title}: payload must be an object');\n  }\n  if ('amountCents' in payload && !Number.isInteger(payload.amountCents)) {\n    throw new Error('${title}: amountCents must be an integer');\n  }\n  return { ok: true, component: '${id}', allowed: true, payload };\n}\n`;
+
+      const newContracts: ContractEdgeData[] = [];
+      if (options?.connectFrom) {
+        newContracts.push({
+          id: `edge-${Date.now().toString(36)}-in`,
+          source: options.connectFrom,
+          target: id,
+          name: options.contractName ?? `call${title.replace(/[^a-zA-Z0-9]/g, '')}`,
+          protocol: options.contractProtocol ?? 'REST · JSON',
+          status: 'verified',
+          schema: options.contractSchema ?? '{ orderId: string, amountCents: integer }',
+        });
+      }
+      if (options?.connectTo) {
+        newContracts.push({
+          id: `edge-${Date.now().toString(36)}-out`,
+          source: id,
+          target: options.connectTo,
+          name: `forwardTo${options.connectTo.replace(/[^a-zA-Z0-9]/g, '')}`,
+          protocol: 'Service · Sync',
+          status: 'verified',
+          schema: '{ orderId: string, amountCents: integer, verified: true }',
+        });
+      }
 
       commitGraph((prev) => ({
         ...prev,
         components: [...prev.components, newComponent],
+        contracts: [...prev.contracts, ...newContracts],
       }));
       setFiles((prev) => ({ ...prev, [filePath]: scaffoldCode }));
       setBaselineFiles((prev) => ({ ...prev, [filePath]: '' }));
@@ -323,9 +389,9 @@ export default function App() {
       setSelection({ type: 'component', id });
       setActiveComponentId(id);
       setActiveFile(filePath);
-      setSidebarTab('inspector');
       setFocusNodeRequest({ nodeId: id, nonce: Date.now() });
-      showToast(`Sketched ${title} (${kind}) & created ${filePath}`);
+      showToast(`Created ${title} (${kind}) & scaffolded ${filePath}`);
+      return id;
     },
     [commitGraph, graph.components.length, showToast]
   );
@@ -746,6 +812,200 @@ export default function App() {
     [files, graph, showToast]
   );
 
+  const handleSendPrompt = useCallback(
+    (prompt: string, promptMode: 'spec' | 'direct') => {
+      const selectedComp =
+        selection?.type === 'component'
+          ? graph.components.find((c) => c.id === selection.id)
+          : null;
+      const selectedContract =
+        selection?.type === 'contract'
+          ? graph.contracts.find((c) => c.id === selection.id)
+          : null;
+      const contextLabel = selectedComp
+        ? `@${selectedComp.title}`
+        : selectedContract
+          ? `@${selectedContract.name}`
+          : 'Whole Workspace';
+
+      const userMsg: ChatMessage = {
+        id: `msg-u-${Date.now().toString(36)}`,
+        role: 'user',
+        text: prompt,
+        timestamp: nowStamp(),
+        contextLabel,
+      };
+
+      const result = interpretSpatialPrompt(
+        prompt,
+        graph,
+        selection,
+        lastTestRun,
+        promptMode
+      );
+
+      const assistantMsg: ChatMessage = {
+        id: `msg-a-${Date.now().toString(36)}`,
+        role: 'assistant',
+        text: result.reply,
+        timestamp: nowStamp(),
+        actions: result.actions,
+        draftSpec: result.draftSpec,
+      };
+
+      setChatMessages((prev) => [...prev, userMsg, assistantMsg]);
+
+      if (result.mutation) {
+        const m = result.mutation;
+        if (m.type === 'add_component') {
+          handleAddComponent(m.title, m.kind, {
+            connectFrom: m.connectFrom,
+            connectTo: m.connectTo,
+          });
+        } else if (m.type === 'add_invariant') {
+          commitGraph((prev) => ({
+            ...prev,
+            components: prev.components.map((c) =>
+              c.id === m.componentId
+                ? {
+                    ...c,
+                    invariants: [
+                      ...c.invariants,
+                      { id: `inv-${Date.now().toString(36)}`, text: m.text, status: 'draft' },
+                    ],
+                  }
+                : c
+            ),
+          }));
+          showToast('Added invariant from prompt');
+        } else if (m.type === 'approve_gate') {
+          handleApproveGate(m.gateId, m.optionId);
+        } else if (m.type === 'verify_repo') {
+          handleVerifyRepo();
+        } else if (m.type === 'spawn_slice') {
+          handleSpawnSlice(m.query);
+        } else if (m.type === 'sync_agent') {
+          handleSyncAgent(m.componentId);
+        }
+      }
+    },
+    [
+      commitGraph,
+      graph,
+      handleAddComponent,
+      handleApproveGate,
+      handleSpawnSlice,
+      handleSyncAgent,
+      handleVerifyRepo,
+      lastTestRun,
+      selection,
+      showToast,
+    ]
+  );
+
+  const handleApplyDraftSpec = useCallback(
+    (messageId: string, spec: DraftSpecProposal) => {
+      let targetId = spec.targetComponentId;
+
+      if (spec.mode === 'refine_component' && targetId) {
+        commitGraph((prev) => ({
+          ...prev,
+          components: prev.components.map((c) =>
+            c.id === targetId
+              ? {
+                  ...c,
+                  intent: spec.intent,
+                  invariants: [
+                    ...c.invariants,
+                    ...spec.invariants.map((text, idx) => ({
+                      id: `inv-${Date.now().toString(36)}-${idx}`,
+                      text,
+                      status: 'draft' as const,
+                    })),
+                  ],
+                }
+              : c
+          ),
+        }));
+        handleSyncAgent(targetId);
+      } else {
+        targetId = handleAddComponent(spec.title, spec.kind, {
+          summary: spec.summary,
+          intent: spec.intent,
+          invariants: spec.invariants,
+          connectFrom: spec.contract?.sourceId,
+          connectTo: spec.contract?.targetId,
+          contractName: spec.contract?.name,
+          contractProtocol: spec.contract?.protocol,
+          contractSchema: spec.contract?.schema,
+        });
+      }
+
+      setChatMessages((prev) =>
+        prev.map((m) =>
+          m.id === messageId && m.draftSpec
+            ? {
+                ...m,
+                draftSpec: { ...m.draftSpec, status: 'applied' },
+                actions: [
+                  ...(targetId
+                    ? [
+                        { label: `Focus ${spec.title}`, type: 'focus_node' as const, payload: targetId },
+                        { label: 'Inspect Intent (Alt 2)', type: 'open_altitude' as const, payload: `2:${targetId}` },
+                        { label: 'Inspect Code & Diff (Alt 3)', type: 'open_altitude' as const, payload: `3:${targetId}` },
+                      ]
+                    : []),
+                ],
+              }
+            : m
+        )
+      );
+      showToast(`Approved spec for ${spec.title} — materialized & synced`);
+    },
+    [commitGraph, handleAddComponent, handleSyncAgent, showToast]
+  );
+
+  const handlePromptDraftSpecFromAltitude2 = useCallback(
+    (prompt: string, componentId: string) => {
+      setSelection({ type: 'component', id: componentId });
+      setActiveComponentId(componentId);
+      setSidebarTab('chat');
+      handleSendPrompt(prompt, 'spec');
+    },
+    [handleSendPrompt]
+  );
+
+  const handleExecuteChatAction = useCallback(
+    (action: ChatAction) => {
+      if (action.type === 'focus_node' && action.payload) {
+        handleFocusNode(action.payload);
+      } else if (action.type === 'open_altitude' && action.payload) {
+        const [altRaw, compId] = action.payload.split(':');
+        const altNum = Number(altRaw) as Altitude;
+        handleOpenAltitude(altNum, compId);
+      } else if (action.type === 'approve_gate' && action.payload) {
+        const [gateId, optionId] = action.payload.split(':');
+        handleApproveGate(gateId, optionId);
+      } else if (action.type === 'spawn_slice' && action.payload) {
+        handleSpawnSlice(action.payload);
+      } else if (action.type === 'verify_repo') {
+        handleVerifyRepo();
+      } else if (action.type === 'sync_agent' && action.payload) {
+        handleSyncAgent(action.payload);
+      } else if (action.type === 'open_gates') {
+        setSidebarTab('gates');
+      }
+    },
+    [
+      handleApproveGate,
+      handleFocusNode,
+      handleOpenAltitude,
+      handleSpawnSlice,
+      handleSyncAgent,
+      handleVerifyRepo,
+    ]
+  );
+
   const handleChangeFile = useCallback((filePath: string, content: string) => {
     setFiles((prev) => ({ ...prev, [filePath]: content }));
     setDirtyFiles((prev) => {
@@ -800,7 +1060,8 @@ export default function App() {
       setDirtyFiles(new Set());
       setSlices([]);
       setActiveSliceId(null);
-      setSidebarTab('gates');
+      setChatMessages(createInitialMessages());
+      setSidebarTab('chat');
       setSelection({ type: 'component', id: 'checkout-ui' });
       setActiveComponentId('checkout-ui');
       setActiveFile('src/checkout-ui/cart.js');
@@ -971,6 +1232,7 @@ export default function App() {
                 setSidebarTab('inspector');
               }}
               onUpdateComponent={handleUpdateComponent}
+              onPromptDraftSpec={handlePromptDraftSpecFromAltitude2}
               onSyncAgent={handleSyncAgent}
               onOpenCodeFile={(filePath) => {
                 setActiveFile(filePath);
@@ -1001,6 +1263,10 @@ export default function App() {
           activeTab={sidebarTab}
           onChangeTab={setSidebarTab}
           selection={selection}
+          chatMessages={chatMessages}
+          onSendPrompt={handleSendPrompt}
+          onApplyDraftSpec={handleApplyDraftSpec}
+          onExecuteChatAction={handleExecuteChatAction}
           onToggleAgentPause={handleToggleAgentPause}
           onFocusNode={handleFocusNode}
           onUpdateComponent={handleUpdateComponent}
