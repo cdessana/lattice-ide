@@ -8,6 +8,10 @@ export type WorkspaceMode = 'daemon' | 'virtual';
 
 export type SidebarTab = 'agents' | 'inspector' | 'gates';
 
+export type CanvasTool = 'select' | 'draw' | 'arrow' | 'eraser';
+
+export type CanvasLens = 'all' | 'drift' | 'blast';
+
 export interface Invariant {
   id: string;
   text: string;
@@ -104,6 +108,77 @@ export interface LatticeGraph {
   decisionGates: DecisionGate[];
 }
 
+export interface ContractTraceEvent {
+  id: string;
+  contractId: string;
+  sequence: number;
+  durationMs: number;
+  payload: Record<string, unknown>;
+  expectedSchema?: string;
+  status: 'ok' | 'error';
+  errorMessage?: string;
+}
+
+export interface InkStroke {
+  id: string;
+  tool: 'draw' | 'arrow';
+  points: Array<[number, number, number]>;
+}
+
+export interface GhostComponentProposal {
+  tempId: string;
+  title: string;
+  kind: ComponentKind;
+  position: { x: number; y: number };
+  bounds: { x: number; y: number; width: number; height: number };
+}
+
+export interface GhostContractProposal {
+  tempId: string;
+  sourceId: string;
+  sourceLabel: string;
+  targetId: string;
+  targetLabel: string;
+  name: string;
+}
+
+export interface SketchMaterializationPlan {
+  components: GhostComponentProposal[];
+  contracts: GhostContractProposal[];
+  strokeIds: string[];
+}
+
+export interface EphemeralSliceNode {
+  componentId: string;
+  title: string;
+  kind: ComponentKind;
+  file: string;
+  line: number;
+  symbol: string;
+  roleSummary: string;
+  status: ComponentNodeData['status'];
+}
+
+export interface EphemeralSliceEdge {
+  id: string;
+  sourceId: string;
+  targetId: string;
+  contractId?: string;
+  contractName: string;
+  explanation: string;
+  status: ContractEdgeData['status'];
+}
+
+export interface EphemeralSlice {
+  id: string;
+  query: string;
+  createdAt: string;
+  pinned: boolean;
+  answerSummary: string;
+  nodes: EphemeralSliceNode[];
+  edges: EphemeralSliceEdge[];
+}
+
 export interface TestCaseResult {
   index: number;
   name: string;
@@ -120,6 +195,7 @@ export interface TestRunResult {
   durationMs: number;
   tapOutput: string;
   cases: TestCaseResult[];
+  traces?: ContractTraceEvent[];
   ranAt: string;
   runner: 'node --test' | 'virtual-tap-runner';
 }

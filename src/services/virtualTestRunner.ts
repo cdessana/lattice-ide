@@ -1,4 +1,4 @@
-import type { TestCaseResult, TestRunResult } from '../types/lattice';
+import type { ContractTraceEvent, TestCaseResult, TestRunResult } from '../types/lattice';
 
 function evaluateModule<T extends Record<string, unknown>>(
   source: string,
@@ -21,6 +21,167 @@ function assertEqual(actual: unknown, expected: unknown, label?: string) {
     throw new Error(
       `${label ? `${label}: ` : ''}Expected values to be strictly equal: ${JSON.stringify(actual)} !== ${JSON.stringify(expected)}`
     );
+  }
+}
+
+interface LoadedWorkspaceModules {
+  cartMod: {
+    buildOrderPayload?: (args: {
+      orderId: string;
+      customerId: string;
+      items: Array<{ sku: string; unitPriceCents: number; quantity?: number }>;
+      currency?: string;
+    }) => Record<string, unknown>;
+  };
+  ledgerMod: {
+    recordOrder?: (payload: Record<string, unknown>, store: unknown) => Record<string, unknown>;
+  };
+  repoMod: {
+    createLedgerStore?: (initial?: Array<Record<string, unknown>>) => {
+      append: (entry: Record<string, unknown>) => Record<string, unknown>;
+      list: () => Array<Record<string, unknown>>;
+      totalPostedCents: () => number;
+    };
+  };
+  workerMod: {
+    reconcilePendingOrders?: (
+      store: unknown,
+      batch: Array<{ orderId: string }>
+    ) => { matchedCount: number; settledCents: number; balanced: boolean };
+  };
+}
+
+function loadModules(files: Record<string, string>): LoadedWorkspaceModules {
+  return {
+    cartMod: evaluateModule(files['src/checkout-ui/cart.js'] ?? '', [
+      'calculateCartTotal',
+      'buildOrderPayload',
+    ]),
+    ledgerMod: evaluateModule(files['src/orders-ledger/ledger.js'] ?? '', [
+      'ContractDriftError',
+      'normalizeOrderPayload',
+      'validateOrderPayload',
+      'recordOrder',
+    ]),
+    repoMod: evaluateModule(files['src/ledger-store/repository.js'] ?? '', [
+      'createLedgerStore',
+    ]),
+    workerMod: evaluateModule(files['src/payments-worker/reconcile.js'] ?? '', [
+      'reconcilePendingOrders',
+    ]),
+  };
+}
+
+/**
+ * Executes a live end-to-end order submission pipeline from Checkout UI ->
+ * Orders Ledger -> Ledger Store -> Payments Worker and returns structured
+ * ContractTraceEvent[] to animate along the spatial canvas edges.
+ */
+export function runLiveCheckoutTrace(
+  files: Record<string, string>,
+  items: Array<{ sku: string; unitPriceCents: number; quantity: number }>
+): { ok: boolean; traces: ContractTraceEvent[]; summary: string } {
+  const traces: ContractTraceEvent[] = [];
+  const orderId = `ord_live_${Math.floor(1000 + Math.random() * 9000)}`;
+
+  try {
+    const { cartMod, ledgerMod, repoMod, workerMod } = loadModules(files);
+    if (
+      !cartMod.buildOrderPayload ||
+      !ledgerMod.recordOrder ||
+      !repoMod.createLedgerStore ||
+      !workerMod.reconcilePendingOrders
+    ) {
+      throw new Error('One or more workspace exports are missing');
+    }
+
+    const store = repoMod.createLedgerStore();
+    const start1 = performance.now();
+    const payload = cartMod.buildOrderPayload({
+      orderId,
+      customerId: 'cus_preview',
+      items,
+      currency: 'USD',
+    });
+
+    try {
+      const entry = ledgerMod.recordOrder(payload, store);
+      traces.push({
+        id: `tr-${Date.now()}-1`,
+        contractId: 'edge-submit-order',
+        sequence: 1,
+        durationMs: Number(Math.max(1.2, performance.now() - start1).toFixed(2)),
+        payload,
+        expectedSchema: '{ orderId: string, customerId: string, currency: "USD", amountCents: integer }',
+        status: 'ok',
+      });
+
+      traces.push({
+        id: `tr-${Date.now()}-2`,
+        contractId: 'edge-append-entry',
+        sequence: 2,
+        durationMs: 1.4,
+        payload: entry,
+        expectedSchema: '{ orderId: string, amountCents: integer, status: "POSTED" }',
+        status: 'ok',
+      });
+
+      const report = workerMod.reconcilePendingOrders(store, [{ orderId }]);
+      traces.push({
+        id: `tr-${Date.now()}-3`,
+        contractId: 'edge-reconcile-batch',
+        sequence: 3,
+        durationMs: 1.8,
+        payload: {
+          orderId,
+          settledCents: report.settledCents,
+          balanced: report.balanced,
+        },
+        expectedSchema: '{ orderId: string, amountCents: integer }[]',
+        status: report.balanced ? 'ok' : 'error',
+        errorMessage: report.balanced ? undefined : 'Settlement ledger imbalance detected',
+      });
+
+      return {
+        ok: report.balanced,
+        traces,
+        summary: `Order ${orderId} posted & reconciled (${report.settledCents}¢) across 3 contracts`,
+      };
+    } catch (err) {
+      const errorObj = err instanceof Error ? err : new Error(String(err));
+      traces.push({
+        id: `tr-${Date.now()}-1`,
+        contractId: 'edge-submit-order',
+        sequence: 1,
+        durationMs: Number(Math.max(1.5, performance.now() - start1).toFixed(2)),
+        payload,
+        expectedSchema: '{ orderId: string, customerId: string, currency: "USD", amountCents: integer }',
+        status: 'error',
+        errorMessage: errorObj.message,
+      });
+      return {
+        ok: false,
+        traces,
+        summary: `Halted on submitOrder: ${errorObj.message}`,
+      };
+    }
+  } catch (err) {
+    const errorObj = err instanceof Error ? err : new Error(String(err));
+    return {
+      ok: false,
+      traces: [
+        {
+          id: `tr-${Date.now()}-err`,
+          contractId: 'edge-submit-order',
+          sequence: 1,
+          durationMs: 1.0,
+          payload: { error: errorObj.message },
+          status: 'error',
+          errorMessage: errorObj.message,
+        },
+      ],
+      summary: errorObj.message,
+    };
   }
 }
 
@@ -63,60 +224,18 @@ export function runVirtualWorkspaceTests(files: Record<string, string>): TestRun
     }
   };
 
-  let cartMod: {
-    buildOrderPayload?: (args: {
-      orderId: string;
-      customerId: string;
-      items: Array<{ sku: string; unitPriceCents: number; quantity?: number }>;
-      currency?: string;
-    }) => Record<string, unknown>;
-  } = {};
-
-  let ledgerMod: {
-    recordOrder?: (payload: Record<string, unknown>, store: unknown) => Record<string, unknown>;
-  } = {};
-
-  let repoMod: {
-    createLedgerStore?: (initial?: Array<Record<string, unknown>>) => {
-      append: (entry: Record<string, unknown>) => Record<string, unknown>;
-      list: () => Array<Record<string, unknown>>;
-      totalPostedCents: () => number;
-    };
-  } = {};
-
-  let workerMod: {
-    reconcilePendingOrders?: (
-      store: unknown,
-      batch: Array<{ orderId: string }>
-    ) => { matchedCount: number; settledCents: number; balanced: boolean };
-  } = {};
-
+  let loaded: LoadedWorkspaceModules | null = null;
   let loadError: Error | null = null;
   try {
-    cartMod = evaluateModule(files['src/checkout-ui/cart.js'] ?? '', [
-      'calculateCartTotal',
-      'buildOrderPayload',
-    ]);
-    ledgerMod = evaluateModule(files['src/orders-ledger/ledger.js'] ?? '', [
-      'ContractDriftError',
-      'normalizeOrderPayload',
-      'validateOrderPayload',
-      'recordOrder',
-    ]);
-    repoMod = evaluateModule(files['src/ledger-store/repository.js'] ?? '', [
-      'createLedgerStore',
-    ]);
-    workerMod = evaluateModule(files['src/payments-worker/reconcile.js'] ?? '', [
-      'reconcilePendingOrders',
-    ]);
+    loaded = loadModules(files);
   } catch (err) {
     loadError = err instanceof Error ? err : new Error(String(err));
   }
 
   runCase(1, 'Ledger Store: enforces append-only idempotency per orderId', () => {
-    if (loadError) throw loadError;
-    if (!repoMod.createLedgerStore) throw new Error('Missing export createLedgerStore');
-    const store = repoMod.createLedgerStore();
+    if (loadError || !loaded) throw loadError ?? new Error('Failed to load modules');
+    if (!loaded.repoMod.createLedgerStore) throw new Error('Missing export createLedgerStore');
+    const store = loaded.repoMod.createLedgerStore();
     const first = store.append({
       orderId: 'ord_1001',
       customerId: 'cus_01',
@@ -137,12 +256,12 @@ export function runVirtualWorkspaceTests(files: Record<string, string>): TestRun
   });
 
   runCase(2, 'Orders Ledger: accepts canonical integer amountCents payload', () => {
-    if (loadError) throw loadError;
-    if (!repoMod.createLedgerStore || !ledgerMod.recordOrder) {
+    if (loadError || !loaded) throw loadError ?? new Error('Failed to load modules');
+    if (!loaded.repoMod.createLedgerStore || !loaded.ledgerMod.recordOrder) {
       throw new Error('Missing exports from repository or ledger');
     }
-    const store = repoMod.createLedgerStore();
-    const entry = ledgerMod.recordOrder(
+    const store = loaded.repoMod.createLedgerStore();
+    const entry = loaded.ledgerMod.recordOrder(
       {
         orderId: 'ord_1002',
         customerId: 'cus_02',
@@ -156,12 +275,12 @@ export function runVirtualWorkspaceTests(files: Record<string, string>): TestRun
   });
 
   runCase(3, 'Contract submitOrder: Checkout UI payload conforms to Orders Ledger schema', () => {
-    if (loadError) throw loadError;
-    if (!repoMod.createLedgerStore || !cartMod.buildOrderPayload || !ledgerMod.recordOrder) {
+    if (loadError || !loaded) throw loadError ?? new Error('Failed to load modules');
+    if (!loaded.repoMod.createLedgerStore || !loaded.cartMod.buildOrderPayload || !loaded.ledgerMod.recordOrder) {
       throw new Error('Missing exports from cart, ledger, or repository');
     }
-    const store = repoMod.createLedgerStore();
-    const payload = cartMod.buildOrderPayload({
+    const store = loaded.repoMod.createLedgerStore();
+    const payload = loaded.cartMod.buildOrderPayload({
       orderId: 'ord_1003',
       customerId: 'cus_03',
       items: [
@@ -169,21 +288,21 @@ export function runVirtualWorkspaceTests(files: Record<string, string>): TestRun
         { sku: 'LAT-KEY', unitPriceCents: 700, quantity: 1 },
       ],
     });
-    const entry = ledgerMod.recordOrder(payload, store);
+    const entry = loaded.ledgerMod.recordOrder(payload, store);
     assertEqual(entry.amountCents, 1999, 'amountCents');
     assertEqual(store.totalPostedCents(), 1999, 'totalPostedCents');
   });
 
   runCase(4, 'Payments Worker: reconciles posted orders without rounding drift', () => {
-    if (loadError) throw loadError;
-    if (!repoMod.createLedgerStore || !workerMod.reconcilePendingOrders) {
+    if (loadError || !loaded) throw loadError ?? new Error('Failed to load modules');
+    if (!loaded.repoMod.createLedgerStore || !loaded.workerMod.reconcilePendingOrders) {
       throw new Error('Missing exports from repository or payments-worker');
     }
-    const store = repoMod.createLedgerStore([
+    const store = loaded.repoMod.createLedgerStore([
       { orderId: 'ord_2001', amountCents: 1999, currency: 'USD', status: 'POSTED' },
       { orderId: 'ord_2002', amountCents: 3001, currency: 'USD', status: 'POSTED' },
     ]);
-    const report = workerMod.reconcilePendingOrders(store, [
+    const report = loaded.workerMod.reconcilePendingOrders(store, [
       { orderId: 'ord_2001' },
       { orderId: 'ord_2002' },
     ]);
@@ -191,6 +310,11 @@ export function runVirtualWorkspaceTests(files: Record<string, string>): TestRun
     assertEqual(report.settledCents, 5000, 'settledCents');
     assertEqual(report.balanced, true, 'balanced');
   });
+
+  const liveTrace = runLiveCheckoutTrace(files, [
+    { sku: 'LAT-PRO', unitPriceCents: 1299, quantity: 1 },
+    { sku: 'LAT-KEY', unitPriceCents: 700, quantity: 1 },
+  ]);
 
   const passed = cases.filter((c) => c.ok).length;
   const failed = cases.filter((c) => !c.ok).length;
@@ -214,6 +338,7 @@ export function runVirtualWorkspaceTests(files: Record<string, string>): TestRun
     durationMs,
     tapOutput: tapLines.join('\n'),
     cases,
+    traces: liveTrace.traces,
     ranAt: new Date().toISOString(),
     runner: 'virtual-tap-runner',
   };

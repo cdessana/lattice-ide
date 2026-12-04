@@ -1,19 +1,27 @@
+import { Layers, Sparkles, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AskSliceModal } from './components/AskSliceModal';
 import { CodeDiffView } from './components/CodeDiffView';
 import { IntentView } from './components/IntentView';
 import { MissionControl } from './components/MissionControl';
+import { SliceBoardView } from './components/SliceBoardView';
 import { SpatialCanvas } from './components/SpatialCanvas';
 import { TopBar } from './components/TopBar';
 import { createSeedGraph, SEED_FILES } from './data/seedWorkspace';
+import { buildEphemeralSlice } from './services/sliceEngine';
+import { runLiveCheckoutTrace } from './services/virtualTestRunner';
 import { WorkspaceClient } from './services/workspaceClient';
 import type {
   Altitude,
   ComponentKind,
   ComponentNodeData,
   ContractEdgeData,
+  ContractTraceEvent,
+  EphemeralSlice,
   LatticeGraph,
   SelectionTarget,
   SidebarTab,
+  SketchMaterializationPlan,
   StickyNoteData,
   TestRunResult,
   ThemeMode,
@@ -47,6 +55,8 @@ export default function App() {
     ...SEED_FILES,
   }));
   const [lastTestRun, setLastTestRun] = useState<TestRunResult | null>(null);
+  const [liveTraces, setLiveTraces] = useState<ContractTraceEvent[]>([]);
+  const [tracePulseNonce, setTracePulseNonce] = useState<number>(0);
 
   const [altitude, setAltitude] = useState<Altitude>(1);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('gates');
@@ -65,6 +75,10 @@ export default function App() {
   } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  const [askModalOpen, setAskModalOpen] = useState(false);
+  const [slices, setSlices] = useState<EphemeralSlice[]>([]);
+  const [activeSliceId, setActiveSliceId] = useState<string | null>(null);
+
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
       const saved = localStorage.getItem(THEME_STORAGE_KEY);
@@ -80,7 +94,7 @@ export default function App() {
     if (toastTimer.current) {
       window.clearTimeout(toastTimer.current);
     }
-    toastTimer.current = window.setTimeout(() => setToast(null), 3200);
+    toastTimer.current = window.setTimeout(() => setToast(null), 3400);
   }, []);
 
   useEffect(() => {
@@ -103,6 +117,9 @@ export default function App() {
         setFiles(event.snapshot.files);
         setBaselineFiles(event.snapshot.baselineFiles);
         setLastTestRun(event.snapshot.lastTestRun);
+        if (event.snapshot.lastTestRun?.traces) {
+          setLiveTraces(event.snapshot.lastTestRun.traces);
+        }
       } else if (event.type === 'graph:updated' && event.graph) {
         setGraph(event.graph);
       } else if (event.type === 'file:updated' && event.path && typeof event.content === 'string') {
@@ -111,6 +128,10 @@ export default function App() {
         setFiles((prev) => ({ ...prev, [updatedPath]: updatedContent }));
       } else if (event.type === 'tests:completed' && event.result) {
         setLastTestRun(event.result);
+        if (event.result.traces) {
+          setLiveTraces(event.result.traces);
+          setTracePulseNonce((n) => n + 1);
+        }
         if (event.graph) setGraph(event.graph);
       }
     });
@@ -121,6 +142,15 @@ export default function App() {
       setFiles(snapshot.files);
       setBaselineFiles(snapshot.baselineFiles);
       setLastTestRun(snapshot.lastTestRun);
+      if (snapshot.lastTestRun?.traces) {
+        setLiveTraces(snapshot.lastTestRun.traces);
+      } else {
+        const initialTrace = runLiveCheckoutTrace(snapshot.files, [
+          { sku: 'LAT-PRO', unitPriceCents: 1299, quantity: 1 },
+          { sku: 'LAT-KEY', unitPriceCents: 700, quantity: 1 },
+        ]);
+        setLiveTraces(initialTrace.traces);
+      }
     });
 
     return () => {
@@ -160,6 +190,7 @@ export default function App() {
   }, []);
 
   const handleFocusNode = useCallback((nodeId: string) => {
+    setActiveSliceId(null);
     setAltitude(1);
     setSelection({ type: 'component', id: nodeId });
     setActiveComponentId(nodeId);
@@ -176,6 +207,7 @@ export default function App() {
           setActiveFile(comp.files[0]);
         }
       }
+      setActiveSliceId(null);
       setAltitude(nextAlt);
     },
     [graph.components]
@@ -298,6 +330,95 @@ export default function App() {
     [commitGraph, graph.components.length, showToast]
   );
 
+  const handleMaterializeSketch = useCallback(
+    (plan: SketchMaterializationPlan) => {
+      const idMap = new Map<string, string>();
+      const createdComponents: ComponentNodeData[] = [];
+      const createdFiles: Record<string, string> = {};
+
+      for (const ghost of plan.components) {
+        const slug = slugify(ghost.title);
+        const realId = `${slug}-${Math.random().toString(36).slice(2, 5)}`;
+        const filePath = `src/${slug}/index.js`;
+        idMap.set(ghost.tempId, realId);
+
+        createdComponents.push({
+          id: realId,
+          title: ghost.title,
+          kind: ghost.kind,
+          summary: `Materialized from freehand sketch (${ghost.kind}).`,
+          position: ghost.position,
+          files: [filePath],
+          intent: `Implement ${ghost.title} (${ghost.kind}) materialized from spatial ink sketch.`,
+          invariants: [
+            {
+              id: `inv-${Math.random().toString(36).slice(2, 7)}`,
+              text: `${ghost.title} conforms strictly to its wired typed contracts.`,
+              status: 'draft',
+            },
+          ],
+          status: 'healthy',
+        });
+
+        createdFiles[filePath] = `/**\n * ${ghost.title} — Materialized from Freehand Sketch\n * Component: ${realId} (${ghost.kind})\n */\n\nexport function execute${ghost.title.replace(/[^a-zA-Z0-9]/g, '') || 'Step'}(input) {\n  return { ok: true, component: '${realId}', received: input };\n}\n`;
+      }
+
+      const createdContracts: ContractEdgeData[] = plan.contracts.map((edge) => ({
+        id: `edge-${Math.random().toString(36).slice(2, 7)}`,
+        source: idMap.get(edge.sourceId) ?? edge.sourceId,
+        target: idMap.get(edge.targetId) ?? edge.targetId,
+        name: edge.name,
+        protocol: 'REST · JSON',
+        status: 'draft',
+        schema: '{ requestId: string, amountCents: integer }',
+      }));
+
+      commitGraph((prev) => ({
+        ...prev,
+        components: [...prev.components, ...createdComponents],
+        contracts: [...prev.contracts, ...createdContracts],
+        agents: prev.agents.map((a, idx) =>
+          idx === 0
+            ? {
+                ...a,
+                logs: [
+                  ...a.logs,
+                  `[${nowStamp()}] Materialized ${createdComponents.length} component(s) & ${createdContracts.length} contract(s) from freehand sketch`,
+                ],
+              }
+            : a
+        ),
+      }));
+
+      if (Object.keys(createdFiles).length > 0) {
+        setFiles((prev) => ({ ...prev, ...createdFiles }));
+        setBaselineFiles((prev) => {
+          const next = { ...prev };
+          for (const key of Object.keys(createdFiles)) {
+            if (!(key in next)) next[key] = '';
+          }
+          return next;
+        });
+        for (const [path, code] of Object.entries(createdFiles)) {
+          clientRef.current?.saveFile(path, code);
+        }
+      }
+
+      if (createdComponents[0]) {
+        setSelection({ type: 'component', id: createdComponents[0].id });
+        setActiveComponentId(createdComponents[0].id);
+        setActiveFile(createdComponents[0].files[0]);
+      } else if (createdContracts[0]) {
+        setSelection({ type: 'contract', id: createdContracts[0].id });
+      }
+      setSidebarTab('inspector');
+      showToast(
+        `Materialized ${createdComponents.length} component(s) & ${createdContracts.length} contract(s)`
+      );
+    },
+    [commitGraph, showToast]
+  );
+
   const handleAddSticky = useCallback(() => {
     const id = `sticky-${Date.now().toString(36)}`;
     const tones: StickyNoteData['tone'][] = ['butter', 'sage', 'terracotta'];
@@ -396,9 +517,20 @@ export default function App() {
         const { result, graph: updatedGraph } = await client.verifyRepo(graph, filesToCheck);
         setLastTestRun(result);
         setGraph(updatedGraph);
+
+        const traceRun =
+          result.traces && result.traces.length > 0
+            ? result.traces
+            : runLiveCheckoutTrace(filesToCheck, [
+                { sku: 'LAT-PRO', unitPriceCents: 1299, quantity: 1 },
+                { sku: 'LAT-KEY', unitPriceCents: 700, quantity: 1 },
+              ]).traces;
+        setLiveTraces(traceRun);
+        setTracePulseNonce((n) => n + 1);
+
         showToast(
           result.ok
-            ? `Verified: ${result.passed}/${result.total} tests passing`
+            ? `Verified: ${result.passed}/${result.total} tests passing · traces green`
             : `Verification failed: ${result.failed} contract drift test failing`
         );
       } finally {
@@ -407,6 +539,42 @@ export default function App() {
     },
     [files, graph, showToast]
   );
+
+  const handleSubmitLiveCheckout = useCallback(
+    (items: Array<{ sku: string; unitPriceCents: number; quantity: number }>) => {
+      const run = runLiveCheckoutTrace(files, items);
+      setLiveTraces(run.traces);
+      setTracePulseNonce((n) => n + 1);
+      showToast(run.summary);
+    },
+    [files, showToast]
+  );
+
+  const handleSpawnSlice = useCallback(
+    (query: string) => {
+      const slice = buildEphemeralSlice(query, graph, files);
+      setSlices((prev) => [...prev, slice]);
+      setActiveSliceId(slice.id);
+      setAltitude(1);
+      showToast(`Spawned grounded slice (${slice.nodes.length} components)`);
+    },
+    [files, graph, showToast]
+  );
+
+  const handleTogglePinSlice = useCallback(
+    (sliceId: string) => {
+      setSlices((prev) =>
+        prev.map((s) => (s.id === sliceId ? { ...s, pinned: !s.pinned } : s))
+      );
+      showToast('Updated Living Tour pin state');
+    },
+    [showToast]
+  );
+
+  const handleCloseSlice = useCallback((sliceId: string) => {
+    setSlices((prev) => prev.filter((s) => s.id !== sliceId));
+    setActiveSliceId((curr) => (curr === sliceId ? null : curr));
+  }, []);
 
   const handleToggleAgentPause = useCallback(
     (agentId: string) => {
@@ -553,6 +721,14 @@ export default function App() {
         setFiles(snapshot.files);
         setLastTestRun(snapshot.lastTestRun);
         setDirtyFiles(new Set());
+
+        const postTrace = runLiveCheckoutTrace(snapshot.files, [
+          { sku: 'LAT-PRO', unitPriceCents: 1299, quantity: 1 },
+          { sku: 'LAT-KEY', unitPriceCents: 700, quantity: 1 },
+        ]);
+        setLiveTraces(postTrace.traces);
+        setTracePulseNonce((n) => n + 1);
+
         if (optionId === 'opt-boundary-adapter') {
           setActiveFile('src/orders-ledger/ledger.js');
         } else {
@@ -622,19 +798,34 @@ export default function App() {
       setBaselineFiles(snapshot.baselineFiles);
       setLastTestRun(snapshot.lastTestRun);
       setDirtyFiles(new Set());
+      setSlices([]);
+      setActiveSliceId(null);
       setSidebarTab('gates');
       setSelection({ type: 'component', id: 'checkout-ui' });
       setActiveComponentId('checkout-ui');
       setActiveFile('src/checkout-ui/cart.js');
+
+      const resetTrace = runLiveCheckoutTrace(snapshot.files, [
+        { sku: 'LAT-PRO', unitPriceCents: 1299, quantity: 1 },
+        { sku: 'LAT-KEY', unitPriceCents: 700, quantity: 1 },
+      ]);
+      setLiveTraces(resetTrace.traces);
+      setTracePulseNonce((n) => n + 1);
       showToast('Demo workspace reset to initial contract drift scenario');
     } finally {
       setIsBusy(false);
     }
   }, [showToast]);
 
-  // Global keyboard shortcuts: 1/2/3 for altitudes, Cmd/Ctrl+S for saving code
+  // Global keyboard shortcuts: Cmd/Ctrl+K (Ask Repo), 1/2/3 (Altitudes), Cmd/Ctrl+S (Save)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setAskModalOpen((v) => !v);
+        return;
+      }
+
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         if (altitude === 3) {
           e.preventDefault();
@@ -647,31 +838,100 @@ export default function App() {
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
-      if (e.key === '1') setAltitude(1);
-      else if (e.key === '2') setAltitude(2);
-      else if (e.key === '3') setAltitude(3);
+      if (e.key === '1') {
+        setActiveSliceId(null);
+        setAltitude(1);
+      } else if (e.key === '2') {
+        setActiveSliceId(null);
+        setAltitude(2);
+      } else if (e.key === '3') {
+        setActiveSliceId(null);
+        setAltitude(3);
+      }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeFile, altitude, handleSaveFile]);
 
+  const activeSlice = slices.find((s) => s.id === activeSliceId) ?? null;
+
   return (
     <div className="lattice-app">
       <TopBar
         workspaceName={graph.workspaceName}
         altitude={altitude}
-        onAltitudeChange={setAltitude}
+        onAltitudeChange={(alt) => {
+          setActiveSliceId(null);
+          setAltitude(alt);
+        }}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
         mode={mode}
         onResetDemo={handleResetDemo}
+        onOpenAskSlice={() => setAskModalOpen(true)}
         isBusy={isBusy}
       />
 
       <main className="lattice-main">
         <div className="lattice-stage">
-          {altitude === 1 && (
+          {altitude === 1 && slices.length > 0 && (
+            <div className="slice-tab-bar" role="tablist" aria-label="Workspace boards">
+              <button
+                type="button"
+                className={`slice-tab ${activeSlice === null ? 'active' : ''}`}
+                onClick={() => setActiveSliceId(null)}
+              >
+                <Layers size={12} />
+                <span>Main Architecture</span>
+              </button>
+              {slices.map((s) => (
+                <div
+                  key={s.id}
+                  className={`slice-tab ${activeSlice?.id === s.id ? 'active' : ''}`}
+                  role="tab"
+                  aria-selected={activeSlice?.id === s.id}
+                  onClick={() => setActiveSliceId(s.id)}
+                  style={{ cursor: 'pointer' }}
+                >
+                  <Sparkles size={11} color="var(--accent)" />
+                  <span>
+                    {s.pinned ? '★ ' : ''}
+                    {s.query.length > 34 ? `${s.query.slice(0, 34)}…` : s.query}
+                  </span>
+                  <button
+                    type="button"
+                    className="slice-tab-close"
+                    aria-label="Close slice"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleCloseSlice(s.id);
+                    }}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {altitude === 1 && activeSlice && (
+            <SliceBoardView
+              slice={activeSlice}
+              onTogglePin={handleTogglePinSlice}
+              onCloseSlice={handleCloseSlice}
+              onJumpToCode={(file, componentId) => {
+                setActiveFile(file);
+                setActiveComponentId(componentId);
+                setSelection({ type: 'component', id: componentId });
+                setActiveSliceId(null);
+                setAltitude(3);
+              }}
+              onFocusOnCanvas={handleFocusNode}
+            />
+          )}
+
+          {altitude === 1 && !activeSlice && (
             <SpatialCanvas
               graph={graph}
               selection={selection}
@@ -682,13 +942,17 @@ export default function App() {
               onUpdateStickyTone={handleUpdateStickyTone}
               onDeleteSticky={handleDeleteSticky}
               onAddComponent={handleAddComponent}
+              onMaterializeSketch={handleMaterializeSketch}
               onAddSticky={handleAddSticky}
               onConnectContract={(source, target) => handleCreateContract(source, target)}
               onTidyLayout={handleTidyLayout}
               onVerifyRepo={() => handleVerifyRepo()}
+              onSubmitLiveCheckout={handleSubmitLiveCheckout}
               onOpenAltitude={(alt, compId) => handleOpenAltitude(alt, compId)}
               onOpenGatesTab={() => setSidebarTab('gates')}
               lastTestRun={lastTestRun}
+              liveTraces={liveTraces}
+              tracePulseNonce={tracePulseNonce}
               isVerifying={isVerifying}
               focusNodeRequest={focusNodeRequest}
             />
@@ -749,6 +1013,12 @@ export default function App() {
           isBusy={isBusy}
         />
       </main>
+
+      <AskSliceModal
+        open={askModalOpen}
+        onClose={() => setAskModalOpen(false)}
+        onSubmitQuery={handleSpawnSlice}
+      />
 
       {toast && (
         <div className="toast-banner" role="status" aria-live="polite">

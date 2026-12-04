@@ -4,6 +4,7 @@ import {
   Layers,
   Moon,
   RotateCcw,
+  Search,
   Sun,
 } from 'lucide-react';
 import type { Altitude, ThemeMode, WorkspaceMode } from '../types/lattice';
@@ -16,6 +17,7 @@ interface TopBarProps {
   onToggleTheme: () => void;
   mode: WorkspaceMode;
   onResetDemo: () => void;
+  onOpenAskSlice: () => void;
   isBusy: boolean;
 }
 
@@ -27,6 +29,7 @@ export function TopBar({
   onToggleTheme,
   mode,
   onResetDemo,
+  onOpenAskSlice,
   isBusy,
 }: TopBarProps) {
   return (
@@ -54,6 +57,18 @@ export function TopBar({
         <span className="brand-workspace" title="Active workspace">
           {workspaceName}
         </span>
+
+        <button
+          id="ask-repo-btn"
+          type="button"
+          className="icon-btn"
+          onClick={onOpenAskSlice}
+          title="Ask a question to spawn a grounded ephemeral architecture slice (Cmd/Ctrl+K)"
+        >
+          <Search size={13} />
+          <span>Ask Repo</span>
+          <span className="altitude-kbd">⌘K</span>
+        </button>
       </div>
 
       <nav className="altitude-switcher" aria-label="Semantic zoom altitude">
